@@ -116,6 +116,22 @@ def extract_json_block(text: str) -> dict:
     return json.loads(raw)
 
 
+def parse_post_response(text: str) -> dict:
+    """Parse ===META_JSON=== ... ===BODY_HTML=== ... format (immune to HTML quote escaping)."""
+    raw = (text or "").strip()
+    if "===META_JSON===" in raw and "===BODY_HTML===" in raw:
+        meta_part = raw.split("===META_JSON===", 1)[1].split("===BODY_HTML===", 1)[0]
+        body_part = raw.split("===BODY_HTML===", 1)[1]
+        if "===END_HTML===" in body_part:
+            body_part = body_part.split("===END_HTML===", 1)[0]
+        body_part = re.sub(r"^```(?:html)?\s*", "", body_part.strip())
+        body_part = re.sub(r"\s*```$", "", body_part.strip()).strip()
+        meta = extract_json_block(meta_part)
+        meta["body_html"] = body_part
+        return meta
+    return extract_json_block(raw)
+
+
 def normalize_number(tok: str) -> str:
     if re.fullmatch(r"[1-9]\d{0,2}(?:[.,]\d{3})+", tok):
         return tok.replace(",", "").replace(".", "")
@@ -295,22 +311,31 @@ MANDATORY REQUIREMENTS (checked programmatically by check_post.py):
 REFERENCE SKILL EXCERPT:
 {skill_text[3500:11500]}
 
-Return ONLY a valid JSON object:
+OUTPUT FORMAT (FOLLOW EXACTLY — DO NOT PUT HTML INSIDE JSON):
+===META_JSON===
 {{
   "title": "...",
   "description": "...",
   "excerpt": "...",
   "cover_alt": "...",
-  "tags": "...",
-  "body_html": "..."
+  "tags": "..."
 }}
+===BODY_HTML===
+(put the raw HTML body directly here)
+===END_HTML===
 """
-    inter = client.interactions.create(
-        model=TEXT_MODEL,
-        input=prompt,
-        tools=[{"type": "google_search"}],
-    )
-    return extract_json_block(inter.output_text)
+    last_err = None
+    for _ in range(2):
+        try:
+            inter = client.interactions.create(
+                model=TEXT_MODEL,
+                input=prompt,
+                tools=[{"type": "google_search"}],
+            )
+            return parse_post_response(inter.output_text)
+        except Exception as exc:
+            last_err = exc
+    raise last_err
 
 
 def translate_post(
@@ -327,6 +352,7 @@ def translate_post(
         if lang == "ar"
         else ""
     )
+    en_meta = {k: en_post[k] for k in ("title", "description", "excerpt", "cover_alt", "tags")}
     prompt = f"""Translate the following WILD GEESE Workwear English master blog post into {lang_name} (`{lang}`).
 
 CRITICAL VALIDATION RULES (strictly enforced by check_post.py):
@@ -344,16 +370,36 @@ CRITICAL VALIDATION RULES (strictly enforced by check_post.py):
 9. ZERO untranslated English sentences (no runs of 6+ English words anywhere in title, description, excerpt, or body).
 10. NEVER add unconfirmed company claims (no factory capacity, worker count, prices, lead times).
 {ar_extra}
-ENGLISH MASTER JSON:
-{json.dumps(en_post, ensure_ascii=False)}
+ENGLISH MASTER METADATA:
+{json.dumps(en_meta, ensure_ascii=False)}
 
-Return ONLY a valid JSON object with keys: `title`, `description`, `excerpt`, `cover_alt`, `tags`, `body_html`.
+ENGLISH MASTER BODY HTML:
+{en_post['body_html']}
+
+OUTPUT FORMAT (FOLLOW EXACTLY — DO NOT PUT HTML INSIDE JSON):
+===META_JSON===
+{{
+  "title": "...",
+  "description": "...",
+  "excerpt": "...",
+  "cover_alt": "...",
+  "tags": "..."
+}}
+===BODY_HTML===
+(put the translated raw HTML body directly here)
+===END_HTML===
 """
-    inter = client.interactions.create(
-        model=TEXT_MODEL,
-        input=prompt,
-    )
-    return extract_json_block(inter.output_text)
+    last_err = None
+    for _ in range(2):
+        try:
+            inter = client.interactions.create(
+                model=TEXT_MODEL,
+                input=prompt,
+            )
+            return parse_post_response(inter.output_text)
+        except Exception as exc:
+            last_err = exc
+    raise last_err
 
 
 def repair_language(
@@ -365,7 +411,8 @@ def repair_language(
     en_stds: list[str],
 ) -> dict:
     lang_name, faq_h2, qa_prefix, proj_link, contact_link, max_title = LANG_META[lang]
-    prompt = f"""Fix the following `{lang}` ({lang_name}) blog post JSON so that EVERY failed check below passes.
+    cur_meta = {k: current_post[k] for k in ("title", "description", "excerpt", "cover_alt", "tags")}
+    prompt = f"""Fix the following `{lang}` ({lang_name}) blog post so that EVERY failed check below passes.
 
 FAILED CHECKS TO FIX:
 {chr(10).join(fail_lines)}
@@ -377,16 +424,36 @@ CONSTRAINTS:
 - FAQ `<h2>` must match `{faq_h2}`; quick answer prefix `{qa_prefix}`; internal links `{proj_link}` and `{contact_link}`.
 - Keep all image URLs and external source URLs intact.
 
-CURRENT JSON:
-{json.dumps(current_post, ensure_ascii=False)}
+CURRENT METADATA:
+{json.dumps(cur_meta, ensure_ascii=False)}
 
-Return ONLY the fixed JSON object with keys: `title`, `description`, `excerpt`, `cover_alt`, `tags`, `body_html`.
+CURRENT BODY HTML:
+{current_post['body_html']}
+
+OUTPUT FORMAT (FOLLOW EXACTLY — DO NOT PUT HTML INSIDE JSON):
+===META_JSON===
+{{
+  "title": "...",
+  "description": "...",
+  "excerpt": "...",
+  "cover_alt": "...",
+  "tags": "..."
+}}
+===BODY_HTML===
+(put the fixed raw HTML body directly here)
+===END_HTML===
 """
-    inter = client.interactions.create(
-        model=TEXT_MODEL,
-        input=prompt,
-    )
-    return extract_json_block(inter.output_text)
+    last_err = None
+    for _ in range(2):
+        try:
+            inter = client.interactions.create(
+                model=TEXT_MODEL,
+                input=prompt,
+            )
+            return parse_post_response(inter.output_text)
+        except Exception as exc:
+            last_err = exc
+    raise last_err
 
 
 def upsert_draft(cfg: dict, slug: str, lang: str, cover_key: str, post: dict) -> None:
