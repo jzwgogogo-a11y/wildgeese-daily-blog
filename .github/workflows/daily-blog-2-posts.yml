@@ -1,0 +1,72 @@
+name: Daily Blog 2 Posts (Cloud Auto-Publish)
+
+on:
+  schedule:
+    # 每天北京时间 13:30（UTC 05:30）
+    - cron: '30 5 * * *'
+  workflow_dispatch:
+    inputs:
+      post_count:
+        description: '本次生成篇数（默认 2）'
+        required: false
+        default: '2'
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  daily-blog:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: python -m pip install --upgrade pip "google-genai>=3.5.0" pillow
+
+      - name: Generate, verify and auto-publish 8-language blog posts
+        env:
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          BLOG_API_BASE: https://wildgeeseworkwear.com
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          COUNT="${{ github.event.inputs.post_count || '2' }}"
+          python tools/cloud_daily_blog.py --count "${COUNT}" --output blog_report.md
+
+      - name: Commit updated .agents/LOG.md if changed
+        run: |
+          if ! git diff --quiet .agents/LOG.md; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add .agents/LOG.md
+            git commit -m "blog: cloud auto-publish $(TZ='Asia/Shanghai' date +%Y-%m-%d)"
+            git pull --rebase origin main
+            git push origin main
+          fi
+
+      - name: Post summary to GitHub Issue
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TODAY=$(TZ='Asia/Shanghai' date +%Y-%m-%d)
+          gh label create "daily-blog" --color "1D76DB" --description "每日 8 语言博客自动发布战报" 2>/dev/null || true
+          if [ -f blog_report.md ]; then
+            gh issue create \
+              --title "【每日博客自动发布】${TODAY}" \
+              --label "daily-blog" \
+              --body-file blog_report.md
+          else
+            gh issue create \
+              --title "【每日博客自动发布失败】${TODAY}" \
+              --label "daily-blog" \
+              --body "云端博客任务异常中断，未生成战报文件，请查看本次 GitHub Actions 运行日志。"
+          fi
